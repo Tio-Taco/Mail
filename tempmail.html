@@ -96,8 +96,13 @@ function load() {
 }
 
 async function api(path, opts = {}, tk = token) {
-  const res = await fetch(API + path, { ...opts, headers: { "Content-Type": "application/json", ...(tk ? { Authorization: "Bearer " + tk } : {}) } });
-  if (!res.ok) throw new Error(res.status);
+  const headers = { Accept: "application/json" };
+  if (opts.body) headers["Content-Type"] = "application/json";
+  if (tk) headers.Authorization = "Bearer " + tk;
+  let res;
+  try { res = await fetch(API + path, { ...opts, headers }); }
+  catch (e) { throw new Error("blocked or offline on " + path + ": " + e.message); }
+  if (!res.ok) throw new Error("server said " + res.status + " on " + path);
   return res.status === 204 ? null : res.json();
 }
 
@@ -122,7 +127,7 @@ async function createAccount() {
     await api("/accounts", { method: "POST", body: JSON.stringify({ address, password }) }, null);
     accounts.unshift({ address, password, note: "" });
     save(); await select(address);
-  } catch (e) { status("Couldn't create an address (" + e.message + "). Wait a minute and try again."); }
+  } catch (e) { status("Couldn't create an address: " + e.message); }
 }
 
 async function select(address) {
@@ -137,7 +142,7 @@ async function select(address) {
     token = t.token; a.id = t.id; save();
     await poll(); timer = setInterval(poll, 5000);
   } catch (e) {
-    status(e.message === "401" ? "This address no longer exists on the mail service. You can delete it from the list." : "Couldn't open this inbox (" + e.message + ").");
+    status(/ 401 /.test(e.message) ? "This address no longer exists on the mail service. You can delete it from the list." : "Couldn't open this inbox (" + e.message + ").");
     $("list").innerHTML = '<li class="empty">Inbox unavailable.</li>';
   }
 }
