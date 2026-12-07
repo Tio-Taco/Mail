@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Throwaway Mail</title>
+<style>
+:root{--bg:#e9eef2;--ink:#14213d;--mute:#5b6b82;--line:#c5d0dc;--card:#fff;--acc:#2f5bff;--accfg:#fff;--sel:#dfe7ff}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1826;--ink:#e6edf7;--mute:#8da0b8;--line:#2a3a52;--card:#16233a;--acc:#6f8cff;--accfg:#0f1826;--sel:#22345a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Bricolage Grotesque",system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:720px;margin:0 auto;padding:28px 16px 60px}
+h1{font-size:1.6rem;margin:0 0 4px;letter-spacing:-.02em}
+h2{font-size:1.05rem;margin:22px 0 8px}
+.sub{color:var(--mute);margin:0 0 18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+output{display:block;font:600 1.1rem/1.3 ui-monospace,Menlo,Consolas,monospace;word-break:break-all;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+button,input,textarea{font:inherit;color:var(--ink)}
+button{border-radius:10px;padding:9px 14px;cursor:pointer;border:1px solid var(--line);background:transparent}
+button.p{background:var(--acc);color:var(--accfg);border-color:var(--acc);font-weight:600}
+button.d{color:#c0392b}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input,textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 12px}
+.status{color:var(--mute);font-size:.9rem;margin:12px 2px}
+ul{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--card)}
+li button{display:block;width:100%;text-align:left;border:0;border-radius:0;padding:12px 16px;border-bottom:1px solid var(--line)}
+li:last-child button{border-bottom:0}
+li b{display:block}li span{color:var(--mute);font-size:.9rem;word-break:break-all}
+li.on button{background:var(--sel)}
+.empty{padding:20px 16px;color:var(--mute)}
+#view{display:none;margin-top:16px}
+#view h2{margin:0 0 4px}
+.meta{color:var(--mute);font-size:.9rem;margin-bottom:12px}
+iframe{width:100%;height:420px;border:1px solid var(--line);border-radius:8px;background:#fff}
+pre{white-space:pre-wrap;word-break:break-word;margin:0;font:inherit}
+details{margin-top:26px;color:var(--mute)}
+summary{cursor:pointer}
+textarea{height:110px;margin:10px 0;font:.85rem ui-monospace,Menlo,monospace}
+</style>
+</head>
+<body>
+<main>
+  <h1>Throwaway Mail</h1>
+  <p class="sub">Every address gets its own inbox and stays yours until you delete it.</p>
+
+  <button class="p" id="new">Create new address</button>
+
+  <h2>Your addresses</h2>
+  <ul id="accounts"></ul>
+
+  <h2>Selected inbox</h2>
+  <section class="card">
+    <output id="address">None selected</output>
+    <input id="note" placeholder="Note (what is this address for?)" aria-label="Note for this address">
+    <div class="row" style="margin-top:10px">
+      <button id="copy">Copy address</button>
+      <button id="refresh">Check now</button>
+      <button class="d" id="del">Delete this address</button>
+    </div>
+  </section>
+  <p class="status" id="status"></p>
+  <ul id="list"><li class="empty">No messages yet.</li></ul>
+
+  <section id="view" class="card">
+    <h2 id="vsub"></h2>
+    <div class="meta" id="vmeta"></div>
+    <div id="vbody"></div>
+  </section>
+
+  <details>
+    <summary>Back up or restore your addresses</summary>
+    <p>Your addresses and their passwords are saved only in this browser. If you clear your browser data you lose access to them, so keep a backup. Anyone with this text can open your inboxes, so keep it private.</p>
+    <textarea id="bk" aria-label="Backup data" spellcheck="false"></textarea>
+    <div class="row">
+      <button id="export">Show backup</button>
+      <button id="import">Restore from text</button>
+    </div>
+  </details>
+</main>
+
+<script>
+const API = "https://api.mail.tm";
+const $ = id => document.getElementById(id);
+let accounts = [], active = null, token = null, timer = null, busy = false;
+
+const rand = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
+const status = t => $("status").textContent = t;
+function save() {
+  try { localStorage.setItem("tm_accounts", JSON.stringify(accounts)); localStorage.setItem("tm_active", active || ""); }
+  catch (e) { status("This browser is blocking storage, so addresses won't be saved after you close the page."); }
+}
+function load() {
+  try { accounts = JSON.parse(localStorage.getItem("tm_accounts") || "[]"); active = localStorage.getItem("tm_active") || null; }
+  catch (e) { accounts = []; }
+}
+
+async function api(path, opts = {}, tk = token) {
+  const res = await fetch(API + path, { ...opts, headers: { "Content-Type": "application/json", ...(tk ? { Authorization: "Bearer " + tk } : {}) } });
+  if (!res.ok) throw new Error(res.status);
+  return res.status === 204 ? null : res.json();
+}
+
+function renderAccounts() {
+  const ul = $("accounts"); ul.innerHTML = "";
+  if (!accounts.length) { ul.innerHTML = '<li class="empty">No addresses yet. Press Create new address.</li>'; return; }
+  accounts.forEach(a => {
+    const li = document.createElement("li"); if (a.address === active) li.className = "on";
+    const b = document.createElement("button");
+    const t = document.createElement("b"); t.textContent = a.note || "Untitled";
+    const s = document.createElement("span"); s.textContent = a.address;
+    b.append(t, s); b.onclick = () => select(a.address);
+    li.append(b); ul.append(li);
+  });
+}
+
+async function createAccount() {
+  status("Creating address…");
+  try {
+    const doms = await api("/domains", {}, null);
+    const address = rand(10) + "@" + doms["hydra:member"][0].domain, password = rand(16);
+    await api("/accounts", { method: "POST", body: JSON.stringify({ address, password }) }, null);
+    accounts.unshift({ address, password, note: "" });
+    save(); await select(address);
+  } catch (e) { status("Couldn't create an address (" + e.message + "). Wait a minute and try again."); }
+}
+
+async function select(address) {
+  clearInterval(timer); token = null; active = address; save(); renderAccounts();
+  $("view").style.display = "none";
+  $("list").innerHTML = '<li class="empty">Loading…</li>';
+  const a = accounts.find(x => x.address === address);
+  if (!a) { $("address").textContent = "None selected"; $("note").value = ""; $("list").innerHTML = '<li class="empty">No messages yet.</li>'; return; }
+  $("address").textContent = a.address; $("note").value = a.note || "";
+  try {
+    const t = await api("/token", { method: "POST", body: JSON.stringify({ address: a.address, password: a.password }) }, null);
+    token = t.token; a.id = t.id; save();
+    await poll(); timer = setInterval(poll, 5000);
+  } catch (e) {
+    status(e.message === "401" ? "This address no longer exists on the mail service. You can delete it from the list." : "Couldn't open this inbox (" + e.message + ").");
+    $("list").innerHTML = '<li class="empty">Inbox unavailable.</li>';
+  }
+}
+
+async function poll() {
+  if (!token || busy) return; busy = true;
+  try {
+    const msgs = (await api("/messages"))["hydra:member"];
+    const ul = $("list");
+    if (!msgs.length) { ul.innerHTML = '<li class="empty">No messages yet. Waiting for mail…</li>'; status("Checked just now."); return; }
+    ul.innerHTML = "";
+    msgs.forEach(m => {
+      const li = document.createElement("li"), b = document.createElement("button");
+      const s = document.createElement("b"); s.textContent = m.subject || "(no subject)";
+      const f = document.createElement("span");
+      f.textContent = ((m.from && (m.from.name || m.from.address)) || "") + " · " + new Date(m.createdAt).toLocaleString();
+      b.append(s, f); b.onclick = () => openMsg(m.id); li.append(b); ul.append(li);
+    });
+    status(msgs.length + " message" + (msgs.length > 1 ? "s" : "") + ".");
+  } catch (e) { status("Couldn't check the inbox. Retrying…"); }
+  busy = false;
+}
+
+async function openMsg(id) {
+  try {
+    const m = await api("/messages/" + id);
+    $("vsub").textContent = m.subject || "(no subject)";
+    $("vmeta").textContent = "From " + (m.from && m.from.address) + " · " + new Date(m.createdAt).toLocaleString();
+    const body = $("vbody"); body.innerHTML = "";
+    const html = Array.isArray(m.html) ? m.html.join("") : m.html;
+    if (html) { const fr = document.createElement("iframe"); fr.setAttribute("sandbox", ""); fr.srcdoc = html; body.append(fr); }
+    else { const p = document.createElement("pre"); p.textContent = m.text || ""; body.append(p); }
+    $("view").style.display = "block"; $("view").scrollIntoView({ behavior: "smooth" });
+  } catch (e) { status("Couldn't open that message."); }
+}
+
+$("new").onclick = createAccount;
+$("refresh").onclick = poll;
+$("copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("address").textContent); status("Address copied."); }
+  catch (e) { status("Copy failed. Select the address and copy it manually."); }
+};
+$("note").oninput = () => { const a = accounts.find(x => x.address === active); if (a) { a.note = $("note").value; save(); renderAccounts(); } };
+$("del").onclick = async () => {
+  const a = accounts.find(x => x.address === active); if (!a) return;
+  if (!confirm("Delete " + a.address + " and all its mail? This can't be undone.")) return;
+  try { if (token && a.id) await api("/accounts/" + a.id, { method: "DELETE" }); } catch (e) {}
+  accounts = accounts.filter(x => x !== a); active = null; token = null; clearInterval(timer);
+  save(); renderAccounts(); status("Address deleted.");
+  if (accounts.length) select(accounts[0].address); else select(null);
+};
+$("export").onclick = () => { $("bk").value = JSON.stringify(accounts); };
+$("import").onclick = () => {
+  try {
+    const list = JSON.parse($("bk").value);
+    if (!Array.isArray(list) || !list.every(x => x.address && x.password)) throw 0;
+    list.forEach(x => { if (!accounts.some(y => y.address === x.address)) accounts.push({ address: x.address, password: x.password, note: x.note || "", id: x.id }); });
+    save(); renderAccounts(); status("Restored " + list.length + " address(es)."); if (!active && accounts.length) select(accounts[0].address);
+  } catch (e) { status("That backup text isn't valid."); }
+};
+
+load(); renderAccounts();
+if (accounts.length) select(accounts.some(a => a.address === active) ? active : accounts[0].address);
+else $("list").innerHTML = '<li class="empty">No messages yet.</li>';
+</script>
+</body>
+</html>
